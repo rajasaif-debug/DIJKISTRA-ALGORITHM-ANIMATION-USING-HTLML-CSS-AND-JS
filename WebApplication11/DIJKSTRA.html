@@ -1,0 +1,294 @@
+﻿<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Dijkstra Algorithm Visualizer</title>
+    <script src="https://code.jquery.com/jquery-3.7.0.min.js"></script>
+    <style>
+        body {
+            margin: 0;
+            padding: 0;
+        }
+
+        canvas {
+            width: 100%;
+            height: 100%;
+        }
+
+        .hide {
+            display: none;
+        }
+
+        .controller {
+            position: absolute;
+            left: 10px;
+            top: 10px;
+            z-index: 1;
+            background: #f1f1f1;
+            border: 1px solid #ddd;
+            padding: 10px;
+        }
+
+            .controller ul {
+                list-style: none;
+                padding: 0;
+                margin: 0;
+            }
+
+                .controller ul li {
+                    margin: 5px 0 8px;
+                }
+
+                    .controller ul li button {
+                        display: block;
+                        width: 100%;
+                        padding: 5px 15px;
+                    }
+
+            .controller .active {
+                background: #1d48f1;
+                color: #fff;
+            }
+
+        #btn_run_algorithm {
+            display: block;
+            margin-top: 15px;
+            background: #ff0000;
+            color: #fff;
+            padding: 10px 25px;
+            font-size: 1.4rem;
+        }
+
+        #notification {
+            position: fixed;
+            background: rgba(0, 0, 0, 0.7);
+            border-radius: 25px;
+            text-align: center;
+            color: #fff;
+            padding: 6px 25px 5px;
+            bottom: 10px;
+            left: 50%;
+            transform: translate(-50%, -50%);
+        }
+
+        label {
+            display: block;
+            font-size: 0.9rem;
+        }
+
+        input[type=range] {
+            width: 100%;
+        }
+    </style>
+</head>
+<body>
+    <canvas id="canvas"></canvas>
+    <div class="controller">
+        <ul>
+            <li><button id="btn_select">Select</button></li>
+            <li><button id="btn_addPoint">Add Point</button></li>
+            <li><button id="btn_addEdge">Add Edge</button></li>
+            <li id="wrap_animationSpeed">
+                <label>Animation Speed <span>(1500ms)</span></label>
+                <input type="range" min="0" max="3000" step="500" value="1500">
+            </li>
+        </ul>
+        <p>
+            Shortest path </br>from <select id="from"></select> to <select id="to"></select>
+        </p>
+        <button id="btn_run_algorithm"><i class="fa fa-play icon"></i> Run Algorithm</button>
+    </div>
+    <div id="notification">Loading...</div>
+
+    <script>
+        const translatePos = { x: window.innerWidth / 2, y: window.innerHeight / 2 };
+        const initialPoints = [
+            [-150, 50], [-130, -150], [-10, -70],
+            [0, 80], [80, -70], [130, -130]
+        ].map(point => [point[0] + translatePos.x, point[1] + translatePos.y]);
+
+        const initialEdges = ["A_B", "A_C", "A_D", "B_F", "C_B", "C_E", "C_D", "D_E", "E_F"];
+        const points = [];
+        const edges = [];
+        const canvas = document.getElementById("canvas");
+        const $canvas = $(canvas);
+        const ctx = canvas.getContext("2d");
+        const toolsNames = { select: 0, addPoint: 1, addEdge: 2 };
+        const tools = Object.keys(toolsNames).map(toolName => ({ name: toolName, $html: $("#btn_" + toolName) }));
+        const $notification = $("#notification");
+        const $btnRunAlgorithm = $("#btn_run_algorithm");
+        const $icon = $btnRunAlgorithm.find('.icon');
+        const $wrapAnimationSpeed = $('#wrap_animationSpeed');
+        const $animationSpeedText = $wrapAnimationSpeed.find('span');
+        const $animationSpeedInput = $wrapAnimationSpeed.find('input');
+        const $from = $("#from");
+        const $to = $("#to");
+        const dragPos = { x: 0, y: 0 };
+        let animationSpeed = 1500;
+        let notificationTimeout;
+        let runningTimeout;
+        let running = false;
+        let trackedCosts = {};
+        let processedNodes = [];
+        let trackedParents = {};
+        let optimalPath = [];
+        let startName;
+        let endName;
+        let graph;
+        let hoverPoint;
+        let holdingPoint;
+        let tmpEdge;
+        let activeToolIdx = 0;
+
+        function Timer(callback, delay) {
+            var timerId, start, remaining = delay;
+            this.pause = function () { window.clearTimeout(timerId); remaining -= Date.now() - start; };
+            this.resume = function () { start = Date.now(); window.clearTimeout(timerId); timerId = window.setTimeout(callback, remaining); };
+            this.resume();
+        };
+
+        function getEdge(aName, bName) {
+            let foundEdge = null;
+            edges.every(edge => {
+                if ((edge.a.name === aName && edge.b.name === bName) || (edge.b.name === aName && edge.a.name === bName)) {
+                    foundEdge = edge; return false;
+                }
+                return true;
+            });
+            return foundEdge;
+        }
+
+        function getPoint(name) { return points[name.charCodeAt(0) - 65]; }
+        function getPointsDistance(x1, y1, x2, y2) { return Math.sqrt((x2 - x1) ** 2 + (y2 - y1) ** 2); }
+
+        function drawTmpEdge() {
+            ctx.strokeStyle = "#000"; ctx.setLineDash([5, 5]);
+            ctx.beginPath(); ctx.lineWidth = 2;
+            ctx.moveTo(tmpEdge.a.x, tmpEdge.a.y); ctx.lineTo(tmpEdge.b.x, tmpEdge.b.y);
+            ctx.stroke(); ctx.closePath(); ctx.setLineDash([]);
+        }
+
+        function updateCanvas() {
+            ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, canvas.clientWidth, canvas.clientHeight);
+            if (tmpEdge) drawTmpEdge();
+            edges.forEach(edge => {
+                ctx.strokeStyle = edge.shortestPath ? "#00ff00" : edge.processed ? "#ff0000" : "#000";
+                ctx.beginPath(); ctx.lineWidth = 2;
+                ctx.moveTo(edge.a.x, edge.a.y); ctx.lineTo(edge.b.x, edge.b.y); ctx.stroke(); ctx.closePath();
+                ctx.font = "12px Arial"; ctx.textBaseline = "top"; ctx.fillStyle = "#000";
+                ctx.fillText(edge.cost, (edge.a.x + edge.b.x) / 2 + 5, (edge.a.y + edge.b.y) / 2 + 8);
+            });
+            points.forEach(point => {
+                ctx.fillStyle = "#fff";
+                if (processedNodes.includes(point.name)) ctx.fillStyle = "#ff0000";
+                if (point.processing) ctx.fillStyle = "#00ff00";
+                if (optimalPath.indexOf(point.name) !== -1) ctx.fillStyle = "#00ff00";
+                ctx.strokeStyle = "#142f9a";
+                ctx.beginPath(); ctx.arc(point.x, point.y, point.hover ? 7 : 5, 0, 2 * Math.PI);
+                ctx.fill(); ctx.stroke(); ctx.closePath();
+                ctx.fillStyle = processedNodes.includes(point.name) ? "#ff0000" : "#000";
+                ctx.font = "bold 20px Arial"; ctx.fillText(point.name, point.x + 5, point.y + 8);
+                if (trackedCosts[point.name] !== undefined) { ctx.font = "bold 11px Arial"; ctx.fillText(`(${trackedCosts[point.name] === Infinity ? '∞' : trackedCosts[point.name]})`, point.x + 20, point.y + 8); }
+            });
+        }
+
+        function findLowestCostNode() {
+            return Object.keys(trackedCosts).reduce((acc, node) => { if (acc === null && !processedNodes.includes(node)) acc = node; if (trackedCosts[node] < trackedCosts[acc] && !processedNodes.includes(node)) acc = node; return acc; }, null);
+        }
+
+        function createDijkstraGraph() {
+            graph = {}; points.forEach(p => graph[p.name] = {});
+            edges.forEach(edge => {
+                graph[edge.a.name][edge.b.name] = edge.cost;
+                graph[edge.b.name][edge.a.name] = edge.cost;
+            });
+        }
+
+        function calculatePath() {
+            let parent = endName, nextParent, edge;
+            while (parent) {
+                optimalPath.push(parent);
+                nextParent = trackedParents[parent];
+                if (nextParent) { edge = getEdge(parent, nextParent); edge.shortestPath = true; }
+                parent = nextParent;
+            }
+            optimalPath.reverse();
+            console.log({ distance: trackedCosts[endName], path: optimalPath });
+            updateCanvas();
+            $icon.removeClass('fa-pause').addClass('fa-play'); running = false;
+        }
+
+        function calculateChilds(node, index) {
+            const childsKeys = Object.keys(graph[node]); const costToReachNode = trackedCosts[node]; const childrenOfNode = graph[node]; const child = childsKeys[index]; const costToChild = costToReachNode + (childrenOfNode[child] || 0); const edge = getEdge(node, child);
+            if (!child) { getPoint(node).processing = false; calculateNode(); return; }
+            if (edge.processed) { calculateChilds(node, index + 1); return; }
+            if (!trackedCosts[child] || trackedCosts[child] > costToChild) { showNotification(`calculate ${node}-${child}: ${costToChild} < ${trackedCosts[child]}, updating ${child} cost...`, animationSpeed); trackedCosts[child] = costToChild; trackedParents[child] = node; }
+            else showNotification(`calculate ${node}-${child}: ${costToChild} > ${trackedCosts[child]}, maintain ${child} cost...`, animationSpeed);
+            edge.processed = true; updateCanvas();
+            runningTimeout = new Timer(() => { calculateChilds(node, index + 1); }, animationSpeed);
+        }
+
+        function calculateNode() {
+            const node = findLowestCostNode();
+            showNotification(`get lowest cost non-visited node: ${node}`, animationSpeed);
+            if (!node) { calculatePath(); return; }
+            getPoint(node).processing = true; processedNodes.push(node); updateCanvas();
+            runningTimeout = new Timer(() => { calculateChilds(node, 0); }, animationSpeed);
+        }
+
+        function resetGraph() {
+            edges.forEach(e => { e.shortestPath = false; e.processed = false; });
+            points.forEach(p => p.processed = false);
+            trackedCosts = {}; processedNodes = []; trackedParents = {}; optimalPath = [];
+            if (runningTimeout) clearTimeout(runningTimeout);
+        }
+
+        function runDijkstra() {
+            startName = $from.val(); endName = $to.val();
+            resetGraph(); points.forEach(p => trackedCosts[p.name] = Infinity); trackedCosts[startName] = 0;
+            calculateNode();
+        }
+
+        function updateEdgesCost() { edges.forEach(edge => edge.cost = parseInt(getPointsDistance(edge.a.x, edge.a.y, edge.b.x, edge.b.y), 10)); }
+        function addNewEdge(pointA, pointB) { if (pointA === pointB || getEdge(pointA.name, pointB.name) !== null) return; edges.push({ name: `${pointA.name}_${pointB.name}`, a: pointA, b: pointB, cost: null }); updateEdgesCost(); }
+        function createPointHtml(point) { const $option = $("<option>"); $option.html(point.name).val(point.name); $from.append($option.clone()); $to.append($option.clone()); }
+        function addNewPoint(x, y) { const pointData = { name: String.fromCharCode(65 + points.length), x, y }; points.push(pointData); createPointHtml(pointData); updateCanvas(); }
+
+        function runAlgorithm() { running = true; $icon.removeClass('fa-play').addClass('fa-pause'); createDijkstraGraph(); runDijkstra(); }
+
+        function onDragPoint(state) { const { evt } = state; const { x, y } = dragPos; holdingPoint.x += evt.clientX - x; holdingPoint.y += evt.clientY - y; dragPos.x = evt.clientX; dragPos.y = evt.clientY; updateEdgesCost(); state.cursor = 'grabbing'; state.needUpdate = true; }
+
+        function updateHoverPoint(state) { let dist, minDist = 10; points.forEach(point => { dist = getPointsDistance(state.evt.clientX, state.evt.clientY, point.x, point.y); if (point.hover && dist >= minDist) { hoverPoint = null; point.hover = false; state.needUpdate = true; return; } point.hover = false; if (dist < minDist) { hoverPoint = point; hoverPoint.hover = true; state.needUpdate = true; } }); }
+
+        function onMouseMove(evt) { const state = { evt, needUpdate: false, cursor: null }; updateHoverPoint(state); switch (activeToolIdx) { case toolsNames.addEdge: if (hoverPoint) state.cursor = 'crosshair'; if (tmpEdge) { tmpEdge.b.x = evt.clientX; tmpEdge.b.y = evt.clientY; state.needUpdate = true; } break; case toolsNames.addPoint: state.cursor = 'cell'; if (hoverPoint) state.cursor = 'no-drop'; break; case toolsNames.select: if (hoverPoint) state.cursor = 'grab'; if (holdingPoint) onDragPoint(state); break; } $canvas.css({ cursor: state.cursor || '' }); if (state.needUpdate) updateCanvas(); }
+
+        function onMouseUp(evt) { switch (activeToolIdx) { case toolsNames.addEdge: if (tmpEdge && hoverPoint) addNewEdge(tmpEdge.a, hoverPoint); tmpEdge = null; updateCanvas(); break; case toolsNames.select: holdingPoint = null; break; } $(document).off("mouseup", onMouseUp); }
+
+        function onMouseDown(evt) { if (evt.target !== canvas) return; switch (activeToolIdx) { case toolsNames.addEdge: if (!hoverPoint) return; tmpEdge = { a: hoverPoint, b: { x: evt.clientX, y: evt.clientY } }; break; case toolsNames.addPoint: if (hoverPoint) return; addNewPoint(evt.clientX, evt.clientY); break; case toolsNames.select: if (!hoverPoint) return; dragPos.x = evt.clientX; dragPos.y = evt.clientY; holdingPoint = hoverPoint; break; } $(document).on("mouseup", onMouseUp); }
+
+        function onWindowResize() { canvas.width = window.innerWidth; canvas.height = window.innerHeight; updateCanvas(); }
+
+        function showNotification(text, duration) { $notification.removeClass('hide').html(text); notificationTimeout = new Timer(() => { $notification.addClass('hide'); }, duration); }
+
+        function selectTool(toolIdx) { activeToolIdx = toolIdx; tools.forEach(tool => tool.$html.removeClass("active")); tools[activeToolIdx].$html.addClass("active"); }
+
+        function onAnimationSpeedChange(evt) { $animationSpeedText.html(`(${evt.currentTarget.value})`); animationSpeed = parseInt(evt.currentTarget.value, 10); }
+
+        function onRunClick() { if (!running) { runAlgorithm(); return; } if ($icon.hasClass('fa-pause')) { $icon.removeClass('fa-pause').addClass('fa-play'); runningTimeout.pause(); notificationTimeout.pause(); } else { $icon.removeClass('fa-play').addClass('fa-pause'); runningTimeout.resume(); notificationTimeout.resume(); } }
+
+        function initialize() {
+            initialPoints.forEach(pointPos => { const pointData = { name: String.fromCharCode(65 + points.length), x: pointPos[0], y: pointPos[1] }; points.push(pointData); createPointHtml(pointData); });
+            $to.val(points[points.length - 1].name);
+            initialEdges.forEach(edgeName => { let pointA = points[edgeName.charCodeAt(0) - 65]; let pointB = points[edgeName.charCodeAt(2) - 65]; addNewEdge(pointA, pointB); });
+            tools.forEach((tool, i) => tool.$html.on("click", () => selectTool(i))); selectTool(toolsNames.select);
+            $btnRunAlgorithm.on('click', onRunClick); $animationSpeedInput.on('change', onAnimationSpeedChange);
+            $(document).on("mousemove", onMouseMove).on("mousedown", onMouseDown);
+            $(window).on('resize', onWindowResize);
+            $notification.addClass('hide'); onWindowResize();
+        }
+
+        initialize();
+    </script>
+</body>
+</html>
